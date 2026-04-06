@@ -1,0 +1,60 @@
+'use client';
+
+import type { RecordSubscription } from 'pocketbase';
+import { useCallback, useEffect, useRef,useState } from 'react';
+
+import { logger } from '@/lib/logger';
+import pb from '@/lib/pocketbase';
+import { resolveWorkspaceId } from '@/lib/services/suggestions.service';
+import type { Status } from '@/types';
+
+export function useStatuses(workspaceId?: string) {
+  const [statuses, setStatuses] = useState<Status[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const realWorkspaceIdRef = useRef<string | null>(null);
+
+  const fetchStatuses = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const resolvedId = await resolveWorkspaceId(workspaceId);
+      realWorkspaceIdRef.current = resolvedId;
+
+      const records = await pb.collection('statuses').getFullList<Status>({
+        filter: `workspace_id = "${resolvedId}" || workspace_id = "${workspaceId}"`,
+        sort: 'name',
+        requestKey: null,
+      });
+      setStatuses(records);
+    } catch (err) {
+      logger.error('Failed to fetch statuses:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    fetchStatuses();
+
+    pb.collection('statuses').subscribe('*', (e: RecordSubscription<Status>) => {
+      setStatuses((prev) => {
+        if (realWorkspaceIdRef.current && e.record.workspace_id !== realWorkspaceIdRef.current) return prev;
+        switch (e.action) {
+          case 'create':
+            return [...prev, e.record].sort((a, b) => a.name.localeCompare(b.name));
+          case 'update':
+            return prev.map((s) => (s.id === e.record.id ? e.record : s)).sort((a, b) => a.name.localeCompare(b.name));
+          case 'delete':
+            return prev.filter((s) => s.id !== e.record.id);
+          default:
+            return prev;
+        }
+      });
+    });
+
+    return () => {
+      pb.collection('statuses').unsubscribe('*');
+    };
+  }, [fetchStatuses]);
+
+  return { statuses, isLoading, refetch: fetchStatuses };
+}
